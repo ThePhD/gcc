@@ -7297,6 +7297,7 @@ enum cp_built_in_function {
   CP_BUILT_IN_IS_CORRESPONDING_MEMBER,
   CP_BUILT_IN_IS_POINTER_INTERCONVERTIBLE_WITH_CLASS,
   CP_BUILT_IN_SOURCE_LOCATION,
+  CP_BUILT_IN_STD_EMBED,
   CP_BUILT_IN_EH_PTR_ADJUST_REF,
   CP_BUILT_IN_IS_STRING_LITERAL,
   CP_BUILT_IN_CONSTEXPR_DIAG,
@@ -9153,6 +9154,8 @@ extern tree finish_binary_fold_expr          (location_t, tree, tree, int);
 extern tree treat_lvalue_as_rvalue_p	     (tree, bool);
 extern bool decl_in_std_namespace_p	     (tree);
 extern void maybe_warn_pessimizing_move	     (tree, tree, bool);
+extern bool cp_check_builtin_std_embed       (location_t, vec<location_t>,
+					      tree *, tree, int, tree *, bool);
 
 /* in typeck2.cc */
 extern void require_complete_eh_spec_types	(tree, tree);
@@ -9531,6 +9534,9 @@ extern void diagnose_failing_condition		(tree, location_t, bool,
 extern bool replace_decl			(tree *, tree, tree);
 extern tree cxa_allocate_and_throw_exception	(location_t, const constexpr_ctx *,
 						 tree);
+extern tree cxx_eval_builtin_std_embed		(const constexpr_ctx *ctx,
+						 location_t, int, location_t *,
+						 tree *, bool *, bool *, tree *);
 extern bool heap_var_p				(tree, bool = false);
 
 /* Whether our evaluation wants a prvalue (e.g. CONSTRUCTOR or _CST),
@@ -9780,10 +9786,16 @@ class cexpr_str
 public:
   cexpr_str () : message (NULL_TREE) {}
   cexpr_str (tree message) : message (message) {}
+  cexpr_str (tree data, tree sz)
+  : message (data), message_data(sz != NULL_TREE ? data : NULL_TREE),
+    message_sz(sz)
+  {}
   cexpr_str (const cexpr_str &) = delete;
   ~cexpr_str () { XDELETEVEC (buf); }
 
-  bool type_check (location_t location, bool allow_char8_t = false);
+  bool type_check (location_t location, bool allow_char8_t = false,
+		   bool allow_wchar_t = false, bool allow_char16_t = false,
+		   bool allow_char32_t = false);
   bool extract (location_t location, const char * &msg, int &len,
 		const constexpr_ctx * = NULL,  bool * = NULL,
 		bool * = NULL, tree * = NULL);

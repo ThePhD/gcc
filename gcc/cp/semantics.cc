@@ -13418,7 +13418,10 @@ init_cp_semantics (void)
    otherwise false.  */
 
 bool
-cexpr_str::type_check (location_t location, bool allow_char8_t /*=false*/)
+cexpr_str::type_check (location_t location, bool allow_char8_t /*=false*/,
+		       bool allow_wchar_t /*=false*/,
+		       bool allow_char16_t /*=false*/,
+		       bool allow_char32_t /*=false*/)
 {
   tsubst_flags_t complain = tf_warning_or_error;
 
@@ -13427,8 +13430,12 @@ cexpr_str::type_check (location_t location, bool allow_char8_t /*=false*/)
       || check_for_bare_parameter_packs (message))
     return false;
 
-  if (TREE_CODE (message) != STRING_CST
-      && !type_dependent_expression_p (message))
+  if (TREE_CODE (message) == STRING_CST
+      || type_dependent_expression_p (message))
+    return true;
+
+  const bool check_size_data = message != message_data;
+  if (check_size_data)
     {
       message_sz
 	= finish_class_member_access_expr (message,
@@ -13462,22 +13469,39 @@ cexpr_str::type_check (location_t location, bool allow_char8_t /*=false*/)
 		    "%<std::size_t%>");
 	  return false;
 	}
+    }
 
-      if (allow_char8_t
-	  && POINTER_TYPE_P (TREE_TYPE (message_data))
-	  && (TYPE_MAIN_VARIANT (TREE_TYPE (TREE_TYPE (message_data)))
-	      == char8_type_node)
-	  && (TYPE_QUALS (TREE_TYPE (TREE_TYPE (message_data)))
-	      == TYPE_QUAL_CONST))
-	return true;
+  const bool is_pointer = POINTER_TYPE_P (TREE_TYPE (message_data));
+  tree elem_type = TYPE_MAIN_VARIANT (TREE_TYPE (TREE_TYPE (message_data)));
+  qualifier_set elem_quals = TYPE_QUALS (TREE_TYPE (TREE_TYPE (message_data)));
+  if (allow_char8_t && is_pointer && elem_type == char8_type_node
+    && elem_quals == TYPE_QUAL_CONST)
+    return true;
 
-      message_data = build_converted_constant_expr (const_string_type_node,
-						    message_data, complain);
+  if (allow_wchar_t && is_pointer && elem_type == wchar_type_node
+    && elem_quals == TYPE_QUAL_CONST)
+    return true;
+
+  if (allow_char16_t && is_pointer && elem_type == char16_type_node
+    && elem_quals == TYPE_QUAL_CONST)
+    return true;
+
+  if (allow_char32_t && is_pointer && elem_type == char32_type_node
+    && elem_quals == TYPE_QUAL_CONST)
+    return true;
+
+  if (check_size_data)
+    {
+      tree str_type
+	= build_pointer_type (build_qualified_type (elem_type,
+						    TYPE_QUAL_CONST));
+      message_data = build_converted_constant_expr (str_type, message_data,
+						    complain);
       if (message_data == error_mark_node)
 	{
 	  error_at (location, "constexpr string %<data()%> "
 		    "must be implicitly convertible to "
-		    "%<const char*%>");
+		    "%qT", str_type);
 	  return false;
 	}
     }
@@ -13527,9 +13551,16 @@ cexpr_str::extract (location_t location, const char * &msg, int &len,
       if (!tree_fits_uhwi_p (msz))
 	{
 	  if (!ctx || !cxx_constexpr_quiet_p (ctx))
-	    error_at (location,
-		      "constexpr string %<size()%> "
-		      "must be a constant expression");
+	    {
+	      if (message == message_data)
+		error_at (location,
+			  "constexpr string's size "
+			  "must be a constant expression");
+	      else
+		error_at (location,
+			  "constexpr string %<size()%> "
+			  "must be a constant expression");
+	    }
 	  return false;
 	}
       else if ((unsigned HOST_WIDE_INT) (int) tree_to_uhwi (msz)
@@ -13704,14 +13735,39 @@ translate:
       enum cpp_ttype type = CPP_STRING;
       if (message_sz && message_data)
 	{
-	  if (POINTER_TYPE_P (TREE_TYPE (message_data))
-	      && (TYPE_MAIN_VARIANT (TREE_TYPE (TREE_TYPE (message_data)))
-		  == char8_type_node))
-	    type = CPP_UTF8STRING;
+	  const bool is_pointer = POINTER_TYPE_P (TREE_TYPE (message_data));
+	  if (is_pointer)
+	    {
+	      tree data_elem_type =
+		TYPE_MAIN_VARIANT (TREE_TYPE (TREE_TYPE (message_data)));
+	      if (data_elem_type == char8_type_node)
+		type = CPP_UTF8STRING;
+	      else if (data_elem_type == char16_type_node)
+		type = CPP_STRING16;
+	      else if (data_elem_type == char32_type_node)
+		type = CPP_STRING32;
+	      else if (data_elem_type == wchar_type_node)
+		type = CPP_WSTRING;
+	      else
+		gcc_assert (data_elem_type == char_type_node);
+	    }
 	}
-      else if (TYPE_MAIN_VARIANT (TREE_TYPE (TREE_TYPE (message)))
-	       == char8_type_node)
-	type = CPP_UTF8STRING;
+      else
+	{
+	  tree data_elem_type =
+	    TYPE_MAIN_VARIANT (TREE_TYPE (TREE_TYPE (message)));
+	  if (data_elem_type == char8_type_node)
+	    type = CPP_UTF8STRING;
+	  else if (data_elem_type == char16_type_node)
+	    type = CPP_STRING16;
+	  else if (data_elem_type == char32_type_node)
+	    type = CPP_STRING32;
+	  else if (data_elem_type == wchar_type_node)
+	    type = CPP_WSTRING;
+	  else
+	    gcc_assert (data_elem_type == char_type_node);
+	}
+
       if (len == 0)
 	;
       else if (!cpp_translate_string (parse_in, &istr, &ostr, type,
@@ -13720,6 +13776,18 @@ translate:
 	  if (type == CPP_UTF8STRING)
 	    error_at (location, "could not convert constexpr string from "
 				"UTF-8 encoding to source character "
+				"set");
+	  else if (type == CPP_STRING16)
+	    error_at (location, "could not convert constexpr string from "
+				"UTF-16 encoding to source character "
+				"set");
+	  else if (type == CPP_STRING32)
+	    error_at (location, "could not convert constexpr string from "
+				"UTF-32 encoding to source character "
+				"set");
+	  else if (type == CPP_WSTRING)
+	    error_at (location, "could not convert constexpr string from "
+				"wide literal encoding to source character "
 				"set");
 	  else
 	    error_at (location, "could not convert constexpr string from "

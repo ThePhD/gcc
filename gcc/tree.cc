@@ -11628,8 +11628,6 @@ build_string_literal (unsigned len, const char *str /* = NULL */,
   return t;
 }
 
-
-
 /* Return true if T (assumed to be a DECL) must be assigned a memory
    location.  */
 
